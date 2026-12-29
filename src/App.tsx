@@ -1,7 +1,13 @@
+```react
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import * as V from './vault'
-import { evaluatePassword, isPdfBytes, MAX_PDF_BYTES, sanitizePdfFilename } from './security'
+import {
+  detectDocumentType,
+  evaluatePassword,
+  MAX_DOC_BYTES,
+  sanitizeDocumentFilename,
+} from './security'
 import { getPasskeyPrfSecret, isWebAuthnSupported, registerPasskeyForVault } from './webauthn'
 import './style.css'
 
@@ -13,6 +19,7 @@ const FIELDS = {
 }
 
 const IDLE_LOCK_MS = 60_000
+const HIDDEN_LOCK_MS = 15_000
 const CLIPBOARD_CLEAR_MS = 20_000
 
 const download = (blob: Blob, name: string) => {
@@ -38,6 +45,8 @@ function App() {
   const [newPw, setNewPw] = useState('')
   const [newPw2, setNewPw2] = useState('')
   const clipTimer = useRef<number | undefined>(undefined)
+  const hiddenTimer = useRef<number | undefined>(undefined)
+  const pickingFile = useRef(false)
 
   const lock = () => {
     setKeys(null)
@@ -49,6 +58,20 @@ function App() {
     setNewPw('')
     setNewPw2('')
     setView('vault')
+  }
+
+  const startFilePick = () => {
+    pickingFile.current = true
+    if (hiddenTimer.current) {
+      clearTimeout(hiddenTimer.current)
+      hiddenTimer.current = undefined
+    }
+  }
+
+  const endFilePickSoon = () => {
+    window.setTimeout(() => {
+      pickingFile.current = false
+    }, 1500)
   }
 
   const act = async (fn: () => Promise<unknown>) => {
@@ -74,29 +97,53 @@ function App() {
     V.hasPasskey().then(setPasskeyOn)
   }, [])
 
-  // Auto-lock on inactivity, tab hide, or page hide
+  // Auto-lock on inactivity or after tab is hidden (without locking during mobile file pickers)
   useEffect(() => {
     if (!keys) return
     let last = Date.now()
     const touch = () => {
+      if (pickingFile.current) {
+        last = Date.now()
+        return
+      }
       if (Date.now() - last > IDLE_LOCK_MS) lock()
       else last = Date.now()
     }
     const onHidden = () => {
-      if (document.hidden) lock()
+      if (document.hidden) {
+        if (pickingFile.current) return
+        if (hiddenTimer.current) clearTimeout(hiddenTimer.current)
+        hiddenTimer.current = window.setTimeout(() => {
+          if (!pickingFile.current && document.hidden) lock()
+        }, HIDDEN_LOCK_MS)
+      } else {
+        if (hiddenTimer.current) {
+          clearTimeout(hiddenTimer.current)
+          hiddenTimer.current = undefined
+        }
+        last = Date.now()
+      }
     }
-    const onPageHide = () => lock()
+    const onFocus = () => {
+      if (pickingFile.current) endFilePickSoon()
+    }
+    const onPageHide = () => {
+      if (!pickingFile.current) lock()
+    }
     const ev = ['pointerdown', 'keydown', 'scroll']
     ev.forEach(e => addEventListener(e, touch))
     document.addEventListener('visibilitychange', onHidden)
+    addEventListener('focus', onFocus)
     addEventListener('pagehide', onPageHide)
     const t = setInterval(() => {
-      if (Date.now() - last > IDLE_LOCK_MS) lock()
+      if (!pickingFile.current && Date.now() - last > IDLE_LOCK_MS) lock()
     }, 1000)
     return () => {
       clearInterval(t)
+      if (hiddenTimer.current) clearTimeout(hiddenTimer.current)
       ev.forEach(e => removeEventListener(e, touch))
       document.removeEventListener('visibilitychange', onHidden)
+      removeEventListener('focus', onFocus)
       removeEventListener('pagehide', onPageHide)
     }
   }, [keys])
@@ -154,21 +201,25 @@ function App() {
       setHas(true)
     })
 
-  const restore = (f?: File) =>
-    f &&
-    act(async () => {
-      try {
-        if (!pw) throw new Error("Type the backup's master password first, then choose the file.")
-        if (has && !confirm('Replace this vault with the backup?')) return
-        await V.restore(await f.arrayBuffer(), pw)
-        lock()
-        setHas(true)
-        setPasskeyOn(false)
-        setMsg('Backup restored. Unlock to continue.')
-      } finally {
-        setPw('')
-      }
-    })
+  const restore = (f?: File) => {
+    endFilePickSoon()
+    return (
+      f &&
+      act(async () => {
+        try {
+          if (!pw) throw new Error("Type the backup's master password first, then choose the file.")
+          if (has && !confirm('Replace this vault with the backup?')) return
+          await V.restore(await f.arrayBuffer(), pw)
+          lock()
+          setHas(true)
+          setPasskeyOn(false)
+          setMsg('Backup restored. Unlock to continue.')
+        } finally {
+          setPw('')
+        }
+      })
+    )
+  }
 
   const handleChangePassword = (e: FormEvent) => {
     e.preventDefault()
@@ -225,24 +276,40 @@ function App() {
     })
   }
 
-  const addPdf = (f?: File) =>
-    f &&
-    act(async () => {
-      if (f.size > MAX_PDF_BYTES) throw new Error('Choose a PDF smaller than 20 MB.')
-      const buf = await f.arrayBuffer()
-      if (!isPdfBytes(new Uint8Array(buf))) throw new Error('Only valid PDF files are allowed.')
-      const safeName = sanitizePdfFilename(f.name)
-      await V.save(keys!, { ...blank('file'), title: safeName, fileName: safeName }, buf)
-      await refresh()
-    })
+  const addDocument = (f?: File, expectedLabel?: 'PDF' | 'image') => {
+    endFilePickSoon()
+    return (
+      f &&
+      act(async () => {
+        if (f.size > MAX_DOC_BYTES) throw new Error('Choose a file smaller than 20 MB.')
+        const buf = await f.arrayBuffer()
+        const docType = detectDocumentType(new Uint8Array(buf))
+        if (!docType) {
+          throw new Error('Only valid PDF, JPG, PNG, or WebP files are allowed.')
+        }
+        if (expectedLabel && docType.label !== expectedLabel) {
+          throw new Error(`Choose a valid ${expectedLabel} file.`)
+        }
+        const safeName = sanitizeDocumentFilename(f.name, docType.ext)
+        await V.save(
+          keys!,
+          { ...blank('file'), title: safeName, fileName: safeName, mimeType: docType.mime },
+          buf,
+        )
+        await refresh()
+        setMsg(`${docType.label === 'PDF' ? 'PDF' : 'Image'} encrypted and saved.`)
+      })
+    )
+  }
 
-  const downloadPdf = (i: V.Item) =>
+  const downloadDocument = (i: V.Item) =>
     act(async () => {
-      if (!confirm('Downloaded PDFs are saved unencrypted on your device. Continue?')) return
-      const bytes = await V.readFile(keys!, i.id)
-      const safeName = sanitizePdfFilename(i.fileName ?? i.title)
+      const label = i.mimeType?.startsWith('image/') ? 'image' : 'PDF'
+      if (!confirm(`Downloaded ${label} files are saved unencrypted on your device. Continue?`)) return
+      const { bytes, docType } = await V.readFile(keys!, i.id)
+      const safeName = sanitizeDocumentFilename(i.fileName ?? i.title, docType.ext)
       const copy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
-      download(new Blob([copy], { type: 'application/pdf' }), safeName)
+      download(new Blob([copy], { type: docType.mime }), safeName)
     })
 
   const mark = (i: V.Item, deletedAt?: number) =>
@@ -340,6 +407,7 @@ function App() {
             <input
               type="file"
               accept=".dsb"
+              onClick={startFilePick}
               onChange={e => {
                 restore(e.target.files?.[0])
                 e.target.value = ''
@@ -480,8 +548,21 @@ function App() {
             <input
               type="file"
               accept="application/pdf"
+              onClick={startFilePick}
               onChange={e => {
-                addPdf(e.target.files?.[0])
+                addDocument(e.target.files?.[0], 'PDF')
+                e.target.value = ''
+              }}
+            />
+          </label>
+          <label>
+            Import a photo or image (JPG, PNG, WebP)
+            <input
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              onClick={startFilePick}
+              onChange={e => {
+                addDocument(e.target.files?.[0], 'image')
                 e.target.value = ''
               }}
             />
@@ -517,7 +598,9 @@ function App() {
                       {i.kind === 'file' ? 'Edit' : 'View or edit'}
                     </button>
                     {i.kind === 'file' && (
-                      <button onClick={() => downloadPdf(i)}>Download PDF</button>
+                      <button onClick={() => downloadDocument(i)}>
+                        {i.mimeType?.startsWith('image/') ? 'Download image' : 'Download PDF'}
+                      </button>
                     )}
                     <button onClick={() => mark(i, Date.now())}>Move to Trash</button>
                   </>
@@ -526,7 +609,7 @@ function App() {
             ))}
           </ul>
           {!shown.length && (
-            <p>{trash ? 'Trash is empty.' : 'Nothing here yet. Add an item or import a PDF.'}</p>
+            <p>{trash ? 'Trash is empty.' : 'Nothing here yet. Add an item, PDF, or photo.'}</p>
           )}
           {trash && <button onClick={wipeAll}>Delete entire vault</button>}
         </>
@@ -536,3 +619,4 @@ function App() {
 }
 
 createRoot(document.getElementById('root')!).render(<App />)
+```
