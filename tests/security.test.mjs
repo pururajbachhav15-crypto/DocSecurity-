@@ -78,4 +78,3 @@ test('security.ts guards prototype pollution and validates PDF and image magic b
   assert.ok(securityTs.includes('image/png'))
   assert.ok(securityTs.includes('image/webp'))
 })
-```
