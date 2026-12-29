@@ -478,4 +478,3 @@ export async function wipe() {
   await run('items', s => s.clear())
   await run('meta', s => s.clear())
 }
-```
