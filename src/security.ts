@@ -1,4 +1,4 @@
-```typescript
+
 export type KdfParams = {
   alg: 'argon2id'
   mem: number
