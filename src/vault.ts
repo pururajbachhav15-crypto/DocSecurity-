@@ -1,12 +1,14 @@
+```typescript
 import { argon2id } from 'hash-wasm'
 import {
   DEFAULT_KDF,
+  detectDocumentType,
   isDsbBinary,
-  isPdfBytes,
   packDsbBinary,
   safeJsonParse,
   unpackDsbBinary,
   validateKdfParams,
+  type AllowedDocType,
   type KdfParams,
 } from './security'
 
@@ -17,6 +19,7 @@ export type Item = {
   title: string
   fields: Record<string, string>
   fileName?: string
+  mimeType?: AllowedDocType['mime']
   deletedAt?: number
 }
 
@@ -294,12 +297,13 @@ export async function list(k: Keys): Promise<Item[]> {
   return out
 }
 
-export async function readFile(k: Keys, id: string): Promise<Uint8Array> {
+export async function readFile(k: Keys, id: string): Promise<{ bytes: Uint8Array; docType: AllowedDocType }> {
   const r = await run<Rec>('items', s => s.get(id))
   if (!r?.file) throw new Error('File not found in vault.')
   const bytes = await open(await itemKey(k, r), r.file, 'file:' + id)
-  if (!isPdfBytes(bytes)) throw new Error('Decrypted file failed PDF integrity check.')
-  return bytes
+  const docType = detectDocumentType(bytes)
+  if (!docType) throw new Error('Decrypted file failed PDF/image integrity check.')
+  return { bytes, docType }
 }
 
 type DsbBoxDesc = { iv: number; ct: number }
@@ -475,3 +479,4 @@ export async function wipe() {
   await run('items', s => s.clear())
   await run('meta', s => s.clear())
 }
+```
