@@ -31,7 +31,12 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm audit --audit-level=high
-      - run: npm test
+      - name: Check security test syntax
+        run: node --check tests/security.test.mjs
+
+      - name: Run security tests
+        run: npm test
+
       - run: npm run build
       - uses: github/codeql-action/init@v3
         with:
