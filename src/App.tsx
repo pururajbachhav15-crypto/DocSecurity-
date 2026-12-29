@@ -1,4 +1,4 @@
-```react
+
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import * as V from './vault'
