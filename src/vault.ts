@@ -1,4 +1,4 @@
-```typescript
+
 import { argon2id } from 'hash-wasm'
 import {
   DEFAULT_KDF,
