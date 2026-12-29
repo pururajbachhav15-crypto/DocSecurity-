@@ -1,3 +1,4 @@
+```typescript
 export type KdfParams = {
   alg: 'argon2id'
   mem: number
@@ -16,6 +17,13 @@ export const DSB_MAGIC = new Uint8Array([0x44, 0x53, 0x42, 0x31]) // "DSB1"
 export const DSB_VERSION = 1
 export const MAX_DSB_HEADER_BYTES = 1024 * 1024 // 1 MiB
 export const MAX_PDF_BYTES = 20 * 1024 * 1024 // 20 MB
+export const MAX_DOC_BYTES = 20 * 1024 * 1024 // 20 MB
+
+export type AllowedDocType = {
+  mime: 'application/pdf' | 'image/jpeg' | 'image/png' | 'image/webp'
+  ext: '.pdf' | '.jpg' | '.png' | '.webp'
+  label: 'PDF' | 'image'
+}
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const COMMON_WEAK = [
@@ -72,11 +80,51 @@ export function isPdfBytes(bytes: Uint8Array): boolean {
   )
 }
 
-export function sanitizePdfFilename(name: string): string {
+export function detectDocumentType(bytes: Uint8Array): AllowedDocType | null {
+  if (isPdfBytes(bytes)) {
+    return { mime: 'application/pdf', ext: '.pdf', label: 'PDF' }
+  }
+  // JPEG: FF D8 FF
+  if (bytes.byteLength >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return { mime: 'image/jpeg', ext: '.jpg', label: 'image' }
+  }
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    bytes.byteLength >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return { mime: 'image/png', ext: '.png', label: 'image' }
+  }
+  // WebP: "RIFF"...."WEBP"
+  if (
+    bytes.byteLength >= 12 &&
+    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+    bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+  ) {
+    return { mime: 'image/webp', ext: '.webp', label: 'image' }
+  }
+  // SVG and all other formats are intentionally rejected (XSS risk).
+  return null
+}
+
+export function sanitizeDocumentFilename(name: string, ext: AllowedDocType['ext'] = '.pdf'): string {
   const base = name.replace(/[/\\]/g, '_').replace(/[\u0000-\u001f\u007f]/g, '').trim()
-  const cleaned = base.replace(/^\.+/, '').replace(/[^a-zA-Z0-9._ -]/g, '_').slice(0, 116)
-  if (!cleaned) return 'document.pdf'
-  return cleaned.toLowerCase().endsWith('.pdf') ? cleaned : `${cleaned}.pdf`
+  const cleaned = base.replace(/^\.+/, '').replace(/[^a-zA-Z0-9._ -]/g, '_').slice(0, 115)
+  const fallback = ext === '.pdf' ? 'document.pdf' : `photo${ext}`
+  if (!cleaned) return fallback
+  const withoutOldExt = cleaned.replace(/\.(pdf|jpe?g|png|webp)$/i, '')
+  return `${withoutOldExt || (ext === '.pdf' ? 'document' : 'photo')}${ext}`
+}
+
+export function sanitizePdfFilename(name: string): string {
+  return sanitizeDocumentFilename(name, '.pdf')
 }
 
 export type PasswordCheck = {
@@ -182,3 +230,4 @@ export function unpackDsbBinary<H extends Record<string, unknown>>(
   }
   return { header, payload: bytes.subarray(9 + headerLen) }
 }
+```
