@@ -229,4 +229,4 @@ export function unpackDsbBinary<H extends Record<string, unknown>>(
   }
   return { header, payload: bytes.subarray(9 + headerLen) }
 }
-```
+
